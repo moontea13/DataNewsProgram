@@ -14,6 +14,185 @@
 
 
 
+### 结果简要分析
+
+发现同系列会多次重复入榜的较为频繁
+
+每月均有较多复用以往故事结构的新系列
+
+红果短剧平台的评论区直接表达说 “这个剧有同质性” 的不多
+
+表达出比较语义的评论里有正向态度也有负向态度
+
+## 统计方法(汇报1)
+
+### 指标1
+
+**集合(set可以去重)做差**
+
+$ 当月首次出现的对象＝当月对象集合－此前所有月份累计出现的对象集合 $
+
+```python
+seen_work, seen_series, seen_clusters = set(), set(), set()
+
+for month in months:
+    group = [r for r in rows if r["month"] == month]
+
+    works = {r["work_id"] for r in group}
+    series = {r["series_id"] for r in group}
+    clusters = {r["cluster_id"] for r in group if r["cluster_id"]}
+
+    new_work = works - seen_work
+    new_series = series - seen_series
+    new_clusters = clusters - seen_clusters
+
+    # 完成当月统计后，再加入历史累计集合
+    seen_work |= works
+    seen_series |= series
+    seen_clusters |= clusters
+```
+
+这段代码比较简单，可以不放进ppt
+
+**制作经验**：python集合的去重作用
+
+### 指标2
+
+分三步：
+
+1. 找出当月首次出现的系列。
+2. 取出其中能够分簇的系列。
+3. 检查它们的簇编号是否出现在此前月份。
+
+```python
+new_series = series - seen_series #当月出现的新系列的集合
+
+#编号为 sid(系列id) 的系列所属的结构簇编号，未能分簇的取空字符串
+codable = {
+    sid for sid in new_series
+    if current[sid]["cluster_id"]
+}
+
+#如果在seen_clusters集合里的就是复用先前结构的
+reused = {
+    sid for sid in codable
+    if current[sid]["cluster_id"] in seen_clusters
+}
+
+#复用以往结构的系列所占的比例
+reuse_ratio = len(reused) / len(codable)
+```
+
+### 指标3
+
+1. 这里初步提取先用关键词检索，就是检索包含以下关键词的评论，提取出来作为候选评论
+
+```python
+"""复现语义初标前的检索队列。"""
+import re
+from pipeline import ANN,read_json,write_json
+
+
+data=read_json(ANN/'input_index.json')
+pattern=r'像|似|同质|雷同|套路|重复|一样|相同|不同|区别|差异|新颖|新意|撞|一模|换皮|既视感|即视感|其他|其它|别的|别部|别剧|抄|缝合|借鉴|翻版|模仿|复刻|套皮|套壳|脸盲|分不清|认不[出清]|千篇一律|千人一面'
+queue=[]
+for c in data['comments']:
+    if c['possible_creator_or_promo']=='True':
+        continue
+    hits=[s for s in re.split(r'[。！!？?\n]',c['text']) if re.search(pattern,s)]
+    if hits:
+        queue.append(dict(id=c['local_id'],title=c['work_title_as_captured'],snippets='。'.join(hits)))
+assert queue==read_json(ANN/'semantic_candidates.json')
+print('比较候选语句检索复现通过：',len(queue),'条。语义观点另存，不由检索规则生成。')
+
+```
+
+2. **大模型对候选评论做语义判断**：阅读语句上下文，判断是否在进行比较，并标注“范围、关系、对象、态度”。(这里按对象展开就已经得到244条观点了)
+3. 用集合对评论按评论编号去重计数得到——198条包含比较语义的评论
+4. 指标3的获取就是提取同时满足以下三个标签值的评论
+
+```python
+valid_keys = {
+    c["comment_key"]
+    for c in comments
+    if c["eligibility"] == "有效观众"
+}
+
+similar_keys = {
+    o["comment_key"]
+    for o in opinions
+    if o["comment_key"] in valid_keys
+    and o["comparison_scope"] == "不同系列"
+    and o["similarity_relation"] == "指出相似"
+}
+```
+
+​	然后从这儿提取出来了指标3的27条评论
+
+### 指标4
+
+1. 指标3提到得出了244条观点
+
+2. 随后按照“范围＋对象”分组，计算各关系、各态度的独立评论数:
+
+   1. ```python
+      group = [
+          o for o in eligible_opinions#符合有效观众资格的观点列表
+          #按 范围+对象 分组
+          if o["comparison_scope"] == scope 
+          and o["object"] == obj
+      ]
+      #这个分组里有多少条评论
+      total = len({o["comment_key"] for o in group})
+      
+      #找满足指定 关系+态度 的评论编号
+      keys = {
+          o["comment_key"] for o in group
+          if o["similarity_relation"] == relation
+          and o["attitude"] == attitude
+      }
+      
+      对象内占比 = len(keys) / total
+      总体评论占比 = len(keys) / 3049
+      ```
+
+   2. 以“不同系列＋剧情套路”(上面提到的 范围+对象 )为例
+
+      | 关系     | 态度           | 评论数 |
+      | -------- | -------------- | ------ |
+      | 指出相似 | 反感重复       | 4      |
+      | 指出相似 | 接受或喜爱重复 | 9      |
+      | 指出相似 | 未表态         | 4      |
+      | 强调不同 | 肯定差异       | 45     |
+      | 强调不同 | 未表态         | 1      |
+
+
+
+**制作经验**：同时保留了评论和观点。 原评论用于计算总体提及率，展开的观点用于分析具体对象与态度；每条观点都保存原句、评论编号和来源，方便溯源。
+
+
+
+## 网页优化(汇报2)
+
+对网页的4、5板块做了优化
+
+1. 结构簇聚集图
+
+   1. **先确定作品属于哪个结构簇。**
+      数据处理阶段根据简介中的“核心冲突 → 关键转机 → 应对路径”进行语义标注，形成固定的 `cluster_id`。前端读取这份归属数据，把同一簇的系列放在一起。
+   2. **簇内部用圆形打包算法排列。**
+      `d3.packSiblings()` 计算每个小圆的位置，让圆紧密排列且互不重叠；`d3.packEnclose()` 再计算包住整簇的外圆，用来绘制淡色光晕。同簇的点使用同一种颜色。
+   3. **簇之间按行布局，提前预留空间。**
+      程序先按全部月份的成员计算各簇最终占用的空间，再根据容器宽度自动换行，并将每行居中。这样切换月份时，**各簇中心保持稳定，新增系列在原有簇里长出来**，读者更容易追踪变化。
+   4. **切换月份时更新数据和动画。**
+      选择某个月，就显示截至该月累计出现的系列。D3 用 `cluster_id` 和 `series_id` 绑定已有元素，保留旧点、添加新点，再执行约 **850 毫秒**的位置、半径和透明度过渡。新簇先出现，进入已有簇的新点稍后出现，用时间差区分两种增长。
+
+   
+
+2. 点阵图动画切换卡顿解决：**初始化时画完所有点，滚动时只切换两张画布的透明度。**
+
+
+
 ## 有几个名词需要解释下
 
 - **作品：**就是一部剧。比如海绵宝宝第一季、哆啦A梦、迪迦奥特曼、海绵宝宝第二季——这都是作品，以上总共4个作品
